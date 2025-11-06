@@ -313,6 +313,7 @@ fn to_pascal_case(snake_case: &str) -> String {
 }
 
 // Get the formatted function name based on enabled features
+#[allow(dead_code)]
 fn get_formatted_function_name(function_name: &str) -> String {
     #[cfg(feature = "function-names-camel")]
     {
@@ -1092,6 +1093,7 @@ fn get_context_fields_quote(item: &FnItem, config: &AttrConfig) -> Vec<proc_macr
 
 /// Add function name field to log output when any function-names feature is enabled.
 /// The function name will be formatted according to the enabled feature.
+#[allow(dead_code, unused_variables)]
 fn add_function_name_field(field_assignments: &mut Vec<proc_macro2::TokenStream>, item: &FnItem) {
     // Check if any function-names feature is enabled
     #[cfg(any(
