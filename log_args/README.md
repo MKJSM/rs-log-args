@@ -2,7 +2,7 @@
 
 [![Crates.io](https://img.shields.io/crates/v/log_args.svg)](https://crates.io/crates/log_args)
 [![Docs.rs](https://docs.rs/log_args/badge.svg)](https://docs.rs/log_args)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/MKJSM/log_args/blob/main/LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/MKJSM/rs-log-args/blob/main/LICENSE)
 
 Procedural macro crate providing the `#[params]` attribute for automatic parameter logging and context propagation in Rust applications.
 

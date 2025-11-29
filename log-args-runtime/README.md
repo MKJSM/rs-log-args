@@ -2,7 +2,7 @@
 
 [![Crates.io](https://img.shields.io/crates/v/log-args-runtime.svg)](https://crates.io/crates/log-args-runtime)
 [![Docs.rs](https://docs.rs/log-args-runtime/badge.svg)](https://docs.rs/log-args-runtime)
-[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/MKJSM/log_args/blob/main/LICENSE)
+[![License](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/MKJSM/rs-log-args/blob/main/LICENSE)
 
 Runtime support crate for the [`log_args`](../log_args/) procedural macros, providing context storage and enriched logging macros.
 
