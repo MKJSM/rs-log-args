@@ -196,7 +196,7 @@
 //!
 //! ## 📚 Examples
 //!
-//! See the [workspace examples](https://github.com/MKJSM/log-args/tree/main/examples) for comprehensive demonstrations.
+//! See the [workspace examples](https://github.com/MKJSM/rs-log-args/tree/main/examples) for comprehensive demonstrations.
 
 use proc_macro::TokenStream;
 use quote::quote;
@@ -571,9 +571,9 @@ fn get_formatted_function_name(function_name: &str) -> String {
 /// - Span creation has overhead - use for important operations that benefit from context
 ///
 /// For comprehensive documentation and examples, see:
-/// - [USAGE.md](https://github.com/MKJSM/log-args/blob/main/USAGE.md)
-/// - [Examples](https://github.com/MKJSM/log-args/tree/main/examples)
-/// - [Integration Tests](https://github.com/MKJSM/log-args/tree/main/tests)
+/// - [USAGE.md](https://github.com/MKJSM/rs-log-args/blob/main/USAGE.md)
+/// - [Examples](https://github.com/MKJSM/rs-log-args/tree/main/examples)
+/// - [Integration Tests](https://github.com/MKJSM/rs-log-args/tree/main/tests)
 ///
 /// fn child_function() {
 ///     info!("Child task");

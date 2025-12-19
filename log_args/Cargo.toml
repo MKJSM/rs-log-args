@@ -1,14 +1,14 @@
 [package]
 name = "log_args"
-version = "0.1.8"
+version = "0.1.9"
 edition = "2021"
 autotests = false
 authors = ["JS <mkjsm57@gmail.com>"]
 description = "A simple procedural macro to log function arguments using the tracing crate."
 license = "MIT OR Apache-2.0"
 readme = "README.md"
-homepage = "https://github.com/MKJSM/log-args"
-repository = "https://github.com/MKJSM/log-args"
+homepage = "https://github.com/MKJSM/rs-log-args"
+repository = "https://github.com/MKJSM/rs-log-args"
 rust-version = "1.65"
 keywords = ["logging", "tracing", "macro", "proc-macro", "arguments"]
 categories = [
@@ -35,7 +35,7 @@ with_context = []
 syn = { version = "2.0.104", features = ["full"] }
 quote = "1.0.40"
 proc-macro2 = "1.0.95"
-log-args-runtime = { path = "../log-args-runtime", version = "0.1.4" }
+log-args-runtime = { version = "0.1.6" }
 
 [dev-dependencies]
 futures = "0.3.31"
