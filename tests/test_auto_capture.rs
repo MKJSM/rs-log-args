@@ -64,7 +64,9 @@ async fn test_auto_capture_async(session_id: String, task_count: u32, tasks: Vec
     
     // Async closures should preserve context
     let futures: Vec<_> = tasks.into_iter().map(|task| {
+        let sid = session_id.clone();
         tokio::spawn(async move {
+            let _ = sid;
             info!("Async processing task: {}", task);
             tokio::time::sleep(tokio::time::Duration::from_millis(1)).await;
             format!("completed_{}", task)
@@ -135,7 +137,10 @@ impl TestAutoService {
         
         // Async method closures should preserve context
         let chunks: Vec<_> = data.chunks(2).enumerate().map(|(i, chunk)| {
+            let chunk = chunk.to_vec(); // Make chunk owned for 'static tokio::spawn
+            let bid = batch_id.clone();
             tokio::spawn(async move {
+                let _ = bid;
                 info!("Processing chunk {}: {:?}", i, chunk);
                 tokio::time::sleep(tokio::time::Duration::from_millis(1)).await;
             })

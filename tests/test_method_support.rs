@@ -126,7 +126,7 @@ struct GenericRepository<T> {
 }
 
 impl<T: std::fmt::Debug> GenericRepository<T> {
-    #[params(fields(item_count, self.capacity, self.name))]
+    #[params(fields(items.len(), self.capacity, self.name))]
     fn add_items(&mut self, items: Vec<T>) {
         info!("Adding items to repository");
         

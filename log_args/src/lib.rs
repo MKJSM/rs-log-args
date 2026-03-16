@@ -202,6 +202,7 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::parse::{Parse, Parser};
 use syn::punctuated::Punctuated;
+#[allow(unused_imports)]
 use syn::{
     parenthesized, parse_quote,
     visit_mut::{self, VisitMut},
@@ -249,7 +250,7 @@ impl VisitMut for SpawnInstrumentRewriter {
                     if let Some(fut_arg) = expr_call.args.first_mut() {
                         let original_fut = fut_arg.clone();
                         *fut_arg = parse_quote! {
-                            ::tracing::Instrument::instrument(#original_fut, ::tracing::Span::current())
+                            ::log_args_runtime::instrument_spawn(#original_fut)
                         };
                     }
                 }
@@ -603,10 +604,10 @@ pub fn params(args: TokenStream, input: TokenStream) -> TokenStream {
     };
 
     let config = AttrConfig::from_attributes(attrs);
-    let context_fields = get_context_fields_quote(&item, &config);
+    let (context_fields, clone_stmts) = get_context_fields_quote(&item, &config);
 
     let is_async = item.sig().asyncness.is_some();
-    let new_block_tokens = generate_new_block(&item, &config, &context_fields, is_async);
+    let new_block_tokens = generate_new_block(&item, &config, &context_fields, is_async, clone_stmts);
     *item.block_mut() = match syn::parse2(new_block_tokens) {
         Ok(block) => block,
         Err(e) => return e.to_compile_error().into(),
@@ -620,6 +621,7 @@ fn generate_new_block(
     config: &AttrConfig,
     context_fields: &[proc_macro2::TokenStream],
     is_async: bool,
+    clone_stmts: Vec<proc_macro2::TokenStream>,
 ) -> proc_macro2::TokenStream {
     let log_redefines = get_log_redefines_with_fields(context_fields, is_async);
     let original_block = item.block().clone();
@@ -634,23 +636,33 @@ fn generate_new_block(
         } else {
             quote! {}
         };
-        let push_fn = if is_async {
-            quote! { ::log_args_runtime::push_async_context(#context_map) }
-        } else {
-            quote! { ::log_args_runtime::push_context(#context_map) }
-        };
 
-        quote! {
-            {
-                let _context_guard = #push_fn;
-                #auto_capture_stmt
-                #log_redefines
-                #transformed_block
+        if is_async {
+            quote! {
+                {
+                    #(#clone_stmts)*
+                    ::log_args_runtime::with_async_context(#context_map, async move {
+                        #auto_capture_stmt
+                        #log_redefines
+                        #transformed_block
+                    }).await
+                }
+            }
+        } else {
+            quote! {
+                {
+                    #(#clone_stmts)*
+                    let _context_guard = ::log_args_runtime::push_context(#context_map);
+                    #auto_capture_stmt
+                    #log_redefines
+                    #transformed_block
+                }
             }
         }
     } else {
         quote! {
             {
+                #(#clone_stmts)*
                 #log_redefines
                 #transformed_block
             }
@@ -677,6 +689,71 @@ fn generate_new_block(
 ///
 /// By default, `#[params]` without arguments is secure and doesn't log parameters.
 /// Always be explicit about what you log in production environments.
+#[derive(Clone)]
+enum FieldKey {
+    Ident(Ident),
+    LitStr(syn::LitStr),
+}
+
+impl quote::ToTokens for FieldKey {
+    fn to_tokens(&self, tokens: &mut proc_macro2::TokenStream) {
+        match self {
+            FieldKey::Ident(ident) => ident.to_tokens(tokens),
+            FieldKey::LitStr(lit) => lit.to_tokens(tokens),
+        }
+    }
+}
+
+impl FieldKey {
+    fn to_string(&self) -> String {
+        match self {
+            FieldKey::Ident(ident) => ident.to_string(),
+            FieldKey::LitStr(lit) => lit.value(),
+        }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Clone)]
+struct NameValueField {
+    key: FieldKey,
+    eq_token: Token![=],
+    value: Expr,
+}
+
+impl Parse for NameValueField {
+    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+        let key = if input.peek(syn::LitStr) {
+            FieldKey::LitStr(input.parse()?)
+        } else {
+            FieldKey::Ident(input.parse()?)
+        };
+        let eq_token: Token![=] = input.parse()?;
+        let value: Expr = input.parse()?;
+        Ok(NameValueField {
+            key,
+            eq_token,
+            value,
+        })
+    }
+}
+
+#[derive(Clone)]
+enum Field {
+    NameValue(NameValueField),
+    Expr(Expr),
+}
+
+impl Parse for Field {
+    fn parse(input: syn::parse::ParseStream) -> syn::Result<Self> {
+        if (input.peek(Ident) || input.peek(syn::LitStr)) && input.peek2(Token![=]) {
+            Ok(Field::NameValue(input.parse()?))
+        } else {
+            Ok(Field::Expr(input.parse()?))
+        }
+    }
+}
+
 enum Attribute {
     /// **Selective Parameter Logging** - `fields(param1, param2, ...)`
     ///
@@ -696,7 +773,7 @@ enum Attribute {
     /// - ✅ Secure: Only specified parameters are logged
     /// - ✅ Production-safe: Excludes sensitive data by default
     /// - ✅ Performance: Only processes specified fields
-    Fields(Punctuated<Expr, Token![,]>),
+    Fields(Punctuated<Field, Token![,]>),
 
     /// **Custom Computed Fields** - `custom(field_name = expression, ...)`
     ///
@@ -719,7 +796,7 @@ enum Attribute {
     ///
     /// # Performance Note
     /// Keep expressions lightweight as they're evaluated on every log call.
-    Custom(Punctuated<MetaNameValue, Token![,]>),
+    Custom(Punctuated<NameValueField, Token![,]>),
 
     /// **Current Context Values** - `current(...)`
     ///
@@ -820,6 +897,7 @@ enum Attribute {
     /// - Iterator chains with closures
     /// - Nested task spawning
     AutoCapture,
+    WithContext,
 }
 
 impl Parse for Attribute {
@@ -828,12 +906,12 @@ impl Parse for Attribute {
         if ident == "fields" {
             let content;
             parenthesized!(content in input);
-            let fields = Punctuated::<Expr, Token![,]>::parse_terminated(&content)?;
+            let fields = Punctuated::<Field, Token![,]>::parse_terminated(&content)?;
             Ok(Attribute::Fields(fields))
         } else if ident == "custom" {
             let content;
             parenthesized!(content in input);
-            let custom = Punctuated::<MetaNameValue, Token![,]>::parse_terminated(&content)?;
+            let custom = Punctuated::<NameValueField, Token![,]>::parse_terminated(&content)?;
             Ok(Attribute::Custom(custom))
         } else if ident == "current" {
             let content;
@@ -856,6 +934,8 @@ impl Parse for Attribute {
             Ok(Attribute::All)
         } else if ident == "auto_capture" {
             Ok(Attribute::AutoCapture)
+        } else if ident == "with_context" {
+            Ok(Attribute::WithContext)
         } else {
             Err(syn::Error::new_spanned(ident, "unknown attribute"))
         }
@@ -863,14 +943,15 @@ impl Parse for Attribute {
 }
 
 struct AttrConfig {
-    fields: Vec<syn::Expr>,
-    custom: Vec<syn::MetaNameValue>,
+    fields: Vec<Field>,
+    custom: Vec<NameValueField>,
     current: Vec<syn::Expr>,
     clone_upfront: bool,
     span: bool,
     span_fields: Vec<syn::Expr>,
     all_params: bool,
-    auto_capture: bool, // New field for automatic closure context capture
+    auto_capture: bool,
+    with_context: bool,
 }
 
 impl Default for AttrConfig {
@@ -880,10 +961,11 @@ impl Default for AttrConfig {
             custom: Vec::new(),
             current: Vec::new(),
             clone_upfront: true, // Default to true for safety
-            span: false,         // Disable span by default per requirement
+            span: true,          // Enable span propagation by default
             span_fields: Vec::new(),
             all_params: false,
             auto_capture: false, // Default to false for auto_capture
+            with_context: false,
         }
     }
 }
@@ -907,6 +989,11 @@ impl AttrConfig {
                 }
                 Attribute::AutoCapture => {
                     config.auto_capture = true;
+                    config.span = true;
+                }
+                Attribute::WithContext => {
+                    config.with_context = true;
+                    config.span = true;
                 }
             }
         }
@@ -914,23 +1001,59 @@ impl AttrConfig {
     }
 }
 
-fn get_context_fields_quote(item: &FnItem, config: &AttrConfig) -> Vec<proc_macro2::TokenStream> {
+fn get_context_fields_quote(
+    item: &FnItem,
+    config: &AttrConfig,
+) -> (Vec<proc_macro2::TokenStream>, Vec<proc_macro2::TokenStream>) {
     let mut field_assignments = vec![];
+    let mut clone_statements = vec![];
+    let mut cloned_fields = std::collections::HashSet::new();
 
-    // Determine what to log based on configuration
-    let _has_selective_attributes =
-        !config.fields.is_empty() || !config.custom.is_empty() || !config.current.is_empty();
+    // Helper to handle self.field clones
+    let mut process_expr = |expr: &syn::Expr| -> syn::Expr {
+        let expr_str = quote!(#expr).to_string();
+        if config.clone_upfront && expr_str.contains("self.") {
+            let mut modified_expr_str = expr_str.clone();
+            let mut start = 0;
+            while let Some(pos) = modified_expr_str[start..].find("self.") {
+                let field_start = start + pos + 5; // Skip "self."
+                let remaining = &modified_expr_str[field_start..];
+
+                // Find the end of the field name
+                let field_end = remaining
+                    .find(|c: char| !c.is_alphanumeric() && c != '_')
+                    .unwrap_or(remaining.len());
+
+                let field_name_part = &remaining[..field_end];
+                let replacement = format!("__{field_name_part}_for_macro");
+
+                if cloned_fields.insert(field_name_part.to_string()) {
+                    let field_ident = Ident::new(field_name_part, proc_macro2::Span::call_site());
+                    let replacement_ident = Ident::new(&replacement, proc_macro2::Span::call_site());
+                    clone_statements.push(quote! {
+                        let #replacement_ident = self.#field_ident.clone();
+                    });
+                }
+
+                // Replace self.field_name with __field_name_for_macro
+                let old_expr = format!("self.{field_name_part}");
+                modified_expr_str = modified_expr_str.replace(&old_expr, &replacement);
+
+                start = field_start + field_end;
+            }
+            syn::parse_str(&modified_expr_str).unwrap_or_else(|_| expr.clone())
+        } else {
+            expr.clone()
+        }
+    };
 
     // For span propagation, automatically inherit parent context fields
-    // This ensures automatic context propagation without manual attributes
     if config.span
         && config.fields.is_empty()
         && config.custom.is_empty()
         && config.current.is_empty()
         && !config.all_params
     {
-        // When only span is enabled (default behavior), inherit all parent context fields
-        // This uses the runtime macro to dynamically include inherited fields
         if WITH_CONTEXT_ENABLED {
             field_assignments.push(quote! {
                 context = ::log_args_runtime::get_inherited_context_string()
@@ -939,14 +1062,12 @@ fn get_context_fields_quote(item: &FnItem, config: &AttrConfig) -> Vec<proc_macr
     }
 
     if config.all_params {
-        // Log all parameters only when 'all' is explicitly specified
         let all_args = get_all_args(item);
         for ident in all_args {
             let ident_str = ident.to_string();
-            // When span is enabled, use span context lookup for post-move safety
             if config.span {
                 field_assignments.push(quote! {
-                    #ident = ::log_args_runtime::get_context_value(&#ident_str).unwrap_or_else(|| "".to_string())
+                    #ident = ::log_args_runtime::get_context_value_merged(&#ident_str).unwrap_or_else(|| "".to_string())
                 });
             } else {
                 field_assignments.push(quote! {#ident = ?#ident });
@@ -955,140 +1076,69 @@ fn get_context_fields_quote(item: &FnItem, config: &AttrConfig) -> Vec<proc_macr
     }
 
     if !config.fields.is_empty() {
-        // Log only specified fields
-        for field_expr in &config.fields {
-            // Convert complex expressions to string field names
-            let field_name = quote! { #field_expr }.to_string();
-            let field_key = field_name.replace(' ', "");
-
-            // If clone_upfront is enabled and expression contains self.field, handle it specially
-            if config.clone_upfront {
-                let expr_str = quote!(#field_expr).to_string();
-                if expr_str.contains("self.") {
-                    // When span is enabled, use span context lookup for post-move safety
+        for field in &config.fields {
+            match field {
+                Field::Expr(expr) => {
+                    let field_name = quote! { #expr }.to_string().replace(' ', "");
                     if config.span {
                         field_assignments.push(quote! {
-                            #field_name = ::log_args_runtime::get_context_value(&#field_key).unwrap_or_else(|| "".to_string())
+                            #field_name = ::log_args_runtime::get_context_value_merged(&#field_name).unwrap_or_else(|| "".to_string())
                         });
                     } else {
-                        // No span, use cloned variable approach (similar to custom fields)
-                        let mut modified_expr_str = expr_str.clone();
-                        let mut start = 0;
-                        while let Some(pos) = modified_expr_str[start..].find("self.") {
-                            let field_start = start + pos + 5; // Skip "self."
-                            let remaining = &modified_expr_str[field_start..];
-
-                            // Find the end of the field name
-                            let field_end = remaining
-                                .find(|c: char| !c.is_alphanumeric() && c != '_')
-                                .unwrap_or(remaining.len());
-
-                            let field_name_part = &remaining[..field_end];
-                            let replacement = format!("__{field_name_part}_for_macro");
-
-                            // Replace self.field_name with __field_name_for_macro
-                            let old_expr = format!("self.{field_name_part}");
-                            modified_expr_str = modified_expr_str.replace(&old_expr, &replacement);
-
-                            start = field_start + field_end;
-                        }
-
-                        // Parse the modified string back to a token stream
-                        let modified_expr: proc_macro2::TokenStream = modified_expr_str
-                            .parse()
-                            .unwrap_or_else(|_| quote!(#field_expr));
-                        field_assignments.push(quote! {#field_name = ?#modified_expr });
+                        let processed = process_expr(expr);
+                        field_assignments.push(quote! { #field_name = ?#processed });
                     }
-                } else {
-                    field_assignments.push(quote! {#field_name = ?#field_expr });
                 }
-            } else {
-                field_assignments.push(quote! {#field_name = ?#field_expr });
+                Field::NameValue(nv) => {
+                    let key = &nv.key;
+                    let value = &nv.value;
+                    let key_str = key.to_string();
+                    if config.span {
+                        field_assignments.push(quote! {
+                            #key_str = ::log_args_runtime::get_context_value_merged(&#key_str).unwrap_or_else(|| "".to_string())
+                        });
+                    } else {
+                        let processed = process_expr(value);
+                        field_assignments.push(quote! { #key = ?#processed });
+                    }
+                }
             }
         }
     }
 
-    // If user specified span(field1, field2, ...), inject these using values from context if available
     if !config.span_fields.is_empty() {
         for field_expr in &config.span_fields {
-            let field_name = quote! { #field_expr }.to_string();
-            let field_key = field_name.replace(' ', "");
-            // Pull value from context if present; otherwise default to empty string
+            let field_name = quote! { #field_expr }.to_string().replace(' ', "");
             field_assignments.push(quote! {
-                #field_name = ::log_args_runtime::get_context_value(&#field_key).unwrap_or_else(|| "".to_string())
+                #field_name = ::log_args_runtime::get_context_value_merged(&#field_name).unwrap_or_else(|| "".to_string())
             });
         }
     }
-    // Default behavior: Only enable span propagation and function name logging
-    // No automatic parameter logging unless explicitly requested
-    // If only custom/current are specified (no fields), we don't log any parameters
 
-    // Add custom fields (always included)
     for nv in &config.custom {
-        let key = &nv.path;
+        let key = &nv.key;
         let value = &nv.value;
-
-        // Add to logging fields
+        let processed = process_expr(value);
         field_assignments.push(quote! {
-            #key = #value
+            #key = ?#processed
         });
     }
 
-    // Add current fields (only logged in current function, not propagated)
     for current_field in &config.current {
-        let field_name = quote! { #current_field }.to_string();
-        let field_key = field_name.replace(' ', "");
-
-        // If clone_upfront is enabled and expression contains self.field, handle it specially
-        if config.clone_upfront {
-            let expr_str = quote!(#current_field).to_string();
-            if expr_str.contains("self.") {
-                // When span is enabled, use span context lookup for post-move safety
-                if config.span {
-                    field_assignments.push(quote! {
-                        #field_name = ::log_args_runtime::get_context_value(&#field_key).unwrap_or_else(|| "".to_string())
-                    });
-                } else {
-                    // No span, use cloned variable approach (similar to custom fields)
-                    let mut modified_expr_str = expr_str.clone();
-                    let mut start = 0;
-                    while let Some(pos) = modified_expr_str[start..].find("self.") {
-                        let field_start = start + pos + 5; // Skip "self."
-                        let remaining = &modified_expr_str[field_start..];
-
-                        // Find the end of the field name
-                        let field_end = remaining
-                            .find(|c: char| !c.is_alphanumeric() && c != '_')
-                            .unwrap_or(remaining.len());
-
-                        let field_name_part = &remaining[..field_end];
-                        let replacement = format!("__{field_name_part}_for_macro");
-
-                        // Replace self.field_name with __field_name_for_macro
-                        let old_expr = format!("self.{field_name_part}");
-                        modified_expr_str = modified_expr_str.replace(&old_expr, &replacement);
-
-                        start = field_start + field_end;
-                    }
-
-                    // Parse the modified string back to a token stream
-                    let modified_expr: proc_macro2::TokenStream = modified_expr_str
-                        .parse()
-                        .unwrap_or_else(|_| quote!(#current_field));
-                    field_assignments.push(quote! {#field_name = ?#modified_expr });
-                }
-            } else {
-                field_assignments.push(quote! {#field_name = ?#current_field });
-            }
+        let field_name = quote! { #current_field }.to_string().replace(' ', "");
+        if config.span {
+            field_assignments.push(quote! {
+                #field_name = ::log_args_runtime::get_context_value_merged(&#field_name).unwrap_or_else(|| "".to_string())
+            });
         } else {
-            field_assignments.push(quote! {#field_name = ?#current_field });
+            let processed = process_expr(current_field);
+            field_assignments.push(quote! { #field_name = ?#processed });
         }
     }
 
-    // Add function name if any function-names feature is enabled
     add_function_name_field(&mut field_assignments, item);
 
-    field_assignments
+    (field_assignments, clone_statements)
 }
 
 /// Add function name field to log output when any function-names feature is enabled.
@@ -1114,15 +1164,14 @@ fn add_function_name_field(field_assignments: &mut Vec<proc_macro2::TokenStream>
     }
 }
 
-fn get_context_map_for_span(_item: &FnItem, config: &AttrConfig) -> proc_macro2::TokenStream {
+fn get_context_map_for_span(item: &FnItem, config: &AttrConfig) -> proc_macro2::TokenStream {
     let mut fields_to_log = vec![];
-
-    // Store all field types in span context for dynamic lookup
-    // This ensures that span context lookup works for ALL field types
+    let all_args = get_all_args(item);
+    let arg_idents: std::collections::HashSet<String> =
+        all_args.iter().map(|i| i.to_string()).collect();
 
     // 1. Add all parameters if requested
     if config.all_params {
-        let all_args = get_all_args(_item);
         for ident in all_args {
             let ident_str = ident.to_string();
             fields_to_log.push(quote! {
@@ -1131,46 +1180,40 @@ fn get_context_map_for_span(_item: &FnItem, config: &AttrConfig) -> proc_macro2:
         }
     }
 
-    // 2. Add explicitly specified fields
+    // 2. Add explicitly specified fields if they are local parameters or self fields
     if !config.fields.is_empty() {
-        for field_expr in &config.fields {
-            let key_str = quote!(#field_expr).to_string().replace(' ', "");
-            fields_to_log.push(quote! {
-                new_context.insert(#key_str.to_string(), format!("{:?}", &#field_expr));
-            });
+        for field in &config.fields {
+            match field {
+                Field::Expr(expr) => {
+                    let key_str = quote!(#expr).to_string().replace(' ', "");
+                    if arg_idents.contains(&key_str) || key_str.starts_with("self.") {
+                        fields_to_log.push(quote! {
+                            new_context.insert(#key_str.to_string(), format!("{:?}", &#expr));
+                        });
+                    }
+                }
+                Field::NameValue(nv) => {
+                    let key_str = nv.key.to_string();
+                    let value = &nv.value;
+                    let val_str = quote!(#value).to_string().replace(' ', "");
+                    if arg_idents.contains(&val_str) || val_str.starts_with("self.") {
+                        fields_to_log.push(quote! {
+                            new_context.insert(#key_str.to_string(), format!("{:?}", &#value));
+                        });
+                    }
+                }
+            }
         }
     }
 
-    // Note: Do NOT store span(...) keys in context; they are only added to the current log call
-
-    // 3. Add custom fields (always included)
+    // 3. Add custom fields (always included as they are evaluated locally)
     for nv in &config.custom {
-        let key = &nv.path;
+        let key_str = nv.key.to_string();
         let value = &nv.value;
-        let key_str = quote!(#key).to_string().replace(' ', "");
-
-        // For span context, use the original expression directly
-        // This will be evaluated before any moves happen
         fields_to_log.push(quote! {
-            new_context.insert(#key_str.to_string(), format!("{}", #value));
-        });
-
-        // Also store globally for cross-boundary persistence
-        fields_to_log.push(quote! {
-            ::log_args_runtime::set_global_context(&#key_str, &format!("{}", #value));
+            new_context.insert(#key_str.to_string(), format!("{:?}", #value));
         });
     }
-
-    // 4. Add current fields (these are also stored in context for consistency)
-    for current_field in &config.current {
-        let field_name = quote! { #current_field }.to_string();
-        let field_key = field_name.replace(' ', "");
-        fields_to_log.push(quote! {
-            new_context.insert(#field_key.to_string(), format!("{:?}", #current_field));
-        });
-    }
-
-    // Add function name to context if any function-names feature is enabled (always propagated)
 
     quote! {
         {
@@ -1251,27 +1294,27 @@ fn get_log_redefines_with_fields(
     quote! {
         macro_rules! info {
             ($($t:tt)*) => {
-                ::log_args_runtime::log_with_context!(::tracing::info, ::log_args_runtime::get_context(), #(#context_fields,)* $($t)*)
+                ::log_args_runtime::log_with_context!(::tracing::info, ::log_args_runtime::get_context_merged(), #(#context_fields,)* $($t)*)
             };
         }
         macro_rules! warn {
             ($($t:tt)*) => {
-                ::log_args_runtime::log_with_context!(::tracing::warn, ::log_args_runtime::get_context(), #(#context_fields,)* $($t)*)
+                ::log_args_runtime::log_with_context!(::tracing::warn, ::log_args_runtime::get_context_merged(), #(#context_fields,)* $($t)*)
             };
         }
         macro_rules! error {
             ($($t:tt)*) => {
-                ::log_args_runtime::log_with_context!(::tracing::error, ::log_args_runtime::get_context(), #(#context_fields,)* $($t)*)
+                ::log_args_runtime::log_with_context!(::tracing::error, ::log_args_runtime::get_context_merged(), #(#context_fields,)* $($t)*)
             };
         }
         macro_rules! debug {
             ($($t:tt)*) => {
-                ::log_args_runtime::log_with_context!(::tracing::debug, ::log_args_runtime::get_context(), #(#context_fields,)* $($t)*)
+                ::log_args_runtime::log_with_context!(::tracing::debug, ::log_args_runtime::get_context_merged(), #(#context_fields,)* $($t)*)
             };
         }
         macro_rules! trace {
             ($($t:tt)*) => {
-                ::log_args_runtime::log_with_context!(::tracing::trace, ::log_args_runtime::get_context(), #(#context_fields,)* $($t)*)
+                ::log_args_runtime::log_with_context!(::tracing::trace, ::log_args_runtime::get_context_merged(), #(#context_fields,)* $($t)*)
             };
         }
     }

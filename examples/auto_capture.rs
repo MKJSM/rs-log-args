@@ -1,6 +1,6 @@
 use log_args::params;
-use log_args_runtime::{auto_capture_context, push_context};
-use tracing::{info, Level};
+use log_args_runtime::{capture_context, push_context};
+use tracing::Level;
 
 fn init_subscriber() {
     tracing_subscriber::fmt()
@@ -18,7 +18,7 @@ fn leaf() {
 #[params(span(tenant_id, session_id))]
 fn mid() {
     // Capture current context for any nested calls done indirectly
-    let _g = auto_capture_context();
+    let _g = capture_context();
     leaf();
 }
 

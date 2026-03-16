@@ -1,6 +1,6 @@
 use log_args::params;
 use tokio::task;
-use tracing::{debug, info, Level};
+use tracing::Level;
 
 fn init_subscriber() {
     tracing_subscriber::fmt()
@@ -10,21 +10,23 @@ fn init_subscriber() {
         .init();
 }
 
-#[params(span(tenant_id, session_id))]
-async fn child() {
+#[params(span, fields(tenant_id, session_id))]
+async fn child(tenant_id: String, session_id: String) {
     debug!("child running");
 }
 
-#[params(span(tenant_id, session_id))]
-async fn parent(_tenant_id: String, _session_id: String) {
+#[params(span, fields(tenant_id, session_id))]
+async fn parent(tenant_id: String, session_id: String) {
     info!("parent start");
 
     // Same-task propagation
-    child().await;
+    child(tenant_id.clone(), session_id.clone()).await;
 
-    // Cross-task propagation
+    // Cross-task propagation: clone before moving into spawn
+    let t = tenant_id.clone();
+    let s = session_id.clone();
     let h = task::spawn(async move {
-        child().await;
+        child(t, s).await;
     });
     h.await.unwrap();
 

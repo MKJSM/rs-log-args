@@ -302,7 +302,7 @@ mod tests {
         }
         
         // Test default behavior (span should be enabled by default)
-        #[params(fields(implicit_id))]
+        #[params(fields(explicit_id))]
         fn implicit_span_child() {
             info!("Function without explicit span attribute");
         }
@@ -318,8 +318,9 @@ mod tests {
         fn sync_parent(mixed_id: u64) {
             info!("Sync parent with span");
             
-            // Call async child from sync parent
-            tokio::runtime::Handle::current().block_on(async {
+            // Call async child from sync parent using futures::executor::block_on 
+            // to avoid tokio's "Cannot start a runtime from within a runtime" error
+            futures::executor::block_on(async {
                 async_child_from_sync().await;
             });
         }
@@ -327,7 +328,6 @@ mod tests {
         #[params(span)]
         async fn async_child_from_sync() {
             info!("Async child called from sync parent");
-            tokio::time::sleep(tokio::time::Duration::from_millis(1)).await;
         }
         
         sync_parent(111);

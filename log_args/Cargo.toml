@@ -1,6 +1,6 @@
 [package]
 name = "log_args"
-version = "0.1.9"
+version = "0.2.0"
 edition = "2021"
 autotests = false
 authors = ["JS <mkjsm57@gmail.com>"]
@@ -35,7 +35,7 @@ with_context = []
 syn = { version = "2.0.104", features = ["full"] }
 quote = "1.0.40"
 proc-macro2 = "1.0.95"
-log-args-runtime = { version = "0.1.6" }
+log-args-runtime = { path = "../log-args-runtime", version = "0.1.7" }
 
 [dev-dependencies]
 futures = "0.3.31"

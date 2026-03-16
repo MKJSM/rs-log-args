@@ -1,5 +1,5 @@
 use log_args::params;
-use tracing::{info, Level};
+use tracing::Level;
 
 fn init_subscriber() {
     tracing_subscriber::fmt()
@@ -9,9 +9,9 @@ fn init_subscriber() {
         .init();
 }
 
-// Only include selected parameters as fields
-#[params(span(tenant_id, session_id))]
-fn process_request(_tenant_id: String, _session_id: String, secret: String) {
+// Only include selected parameters as fields; secret is excluded
+#[params(span, fields(tenant_id, session_id))]
+fn process_request(tenant_id: String, session_id: String, secret: String) {
     let _ = secret; // not logged
     info!("Processing request");
 }

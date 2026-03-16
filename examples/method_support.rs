@@ -1,5 +1,5 @@
 use log_args::params;
-use tracing::{info, Level};
+use tracing::Level;
 
 fn init_subscriber() {
     tracing_subscriber::fmt()
@@ -14,9 +14,8 @@ struct Service {
 }
 
 impl Service {
-    #[params(span(service_name), fields(op))]
+    #[params(span, fields(op, self.name))]
     fn handle(&self, op: String) {
-        let _service_name = self.name.clone();
         info!("handling op");
     }
 }

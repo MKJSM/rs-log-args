@@ -1,5 +1,5 @@
 use log_args::params;
-use tracing::{info, Level};
+use tracing::Level;
 
 fn init_subscriber() {
     // JSON formatter with flattened event fields. The optional `context` map

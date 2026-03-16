@@ -194,9 +194,9 @@ mod tests {
     }
 
     #[test]
-    fn test_complex_custom_values() {
+    fn test_complex_custom_values_run() {
         setup_tracing();
-        
+
         // Should handle complex string values in custom fields
         test_complex_custom_values("op_complex_001".to_string());
     }
